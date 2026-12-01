@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Allo Innoware - AI Operations Manager</title>
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-title">
+      <h1>Allo Innoware - AI Operations Manager</h1>
+      <p>Recurring Task Tracking, Single-Point Completion &amp; Escalation Automation</p>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-secondary" onclick="refreshData()">Refresh Data</button>
+    </div>
+  </header>
+
+  <nav class="nav-bar" id="navBar">
+    <button class="nav-btn" data-tab="employee" onclick="showTab('employee')">Employee Dashboard</button>
+    <button class="nav-btn" data-tab="pending" onclick="showTab('pending')">My Pending Tasks</button>
+    <button class="nav-btn" data-tab="complete" onclick="showTab('complete')">Complete Task</button>
+    <button class="nav-btn" data-tab="manager" onclick="showTab('manager')">Manager Dashboard</button>
+    <button class="nav-btn" data-tab="escalation" onclick="showTab('escalation')">Escalation History</button>
+  </nav>
+
+  <main class="container">
+    <div id="globalBanner" class="banner"></div>
+
+    <!-- 1. Employee Dashboard -->
+    <section id="tab-employee" class="section">
+      <div class="toolbar">
+        <h2>Employee Dashboard</h2>
+        <div class="control-group">
+          <label for="employeeSelector">Viewing as:</label>
+          <select id="employeeSelector" onchange="onEmployeeChanged()"></select>
+        </div>
+      </div>
+
+      <div class="cards-grid">
+        <div class="stat-card">
+          <div class="stat-label">My Assigned Tasks</div>
+          <div class="stat-value" id="empTotal">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Pending</div>
+          <div class="stat-value warn" id="empPending">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Overdue</div>
+          <div class="stat-value danger" id="empOverdue">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Completed (This Cycle)</div>
+          <div class="stat-value success" id="empCompleted">0</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>My Assigned Recurring Tasks</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Task ID</th>
+                <th>Task Name</th>
+                <th>Frequency</th>
+                <th>Due Date &amp; Time</th>
+                <th>Completion Type</th>
+                <th>Status</th>
+                <th>Next Due</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="empDashboardTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. My Pending Tasks -->
+    <section id="tab-pending" class="section">
+      <div class="toolbar">
+        <h2>My Pending &amp; Overdue Tasks</h2>
+        <div class="control-group">
+          <label for="pendingEmployeeSelector">Employee:</label>
+          <select id="pendingEmployeeSelector" onchange="onPendingEmployeeChanged()"></select>
+        </div>
+      </div>
+
+      <div class="card">
+        <p class="muted" style="margin-bottom: 12px;">
+          Click <strong>Complete</strong> on any task below to submit your Ticket ID or Daily Update from one place.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Task ID</th>
+                <th>Cycle</th>
+                <th>Task Name</th>
+                <th>Frequency</th>
+                <th>Due Date &amp; Time</th>
+                <th>Status</th>
+                <th>Required Proof</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="myPendingTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Complete Task -->
+    <section id="tab-complete" class="section">
+      <div class="toolbar">
+        <h2>Complete Task (Single-Point Submission)</h2>
+      </div>
+
+      <div class="card">
+        <p class="muted" style="margin-bottom: 16px;">
+          Submitting here automatically updates <strong>Completion History</strong>, closes the current cycle in
+          <strong>Task Master</strong>, calculates the next due date, and updates any active alert in
+          <strong>Escalation Log</strong>.
+        </p>
+
+        <div class="form-group">
+          <label for="completeTaskSelect">Select Pending / Overdue Task</label>
+          <select id="completeTaskSelect" onchange="onCompleteTaskSelectChange()"></select>
+        </div>
+
+        <div id="taskInfoBox" class="card hidden" style="background-color:#f8fafc; max-width:560px; margin-bottom:16px;">
+          <div id="taskInfoContent" class="muted"></div>
+        </div>
+
+        <div id="ticketIdGroup" class="form-group hidden">
+          <label for="ticketIdInput">Portal Ticket ID (Required)</label>
+          <input type="text" id="ticketIdInput" placeholder="e.g. TKT-2026-1042">
+        </div>
+
+        <div id="dailyConfirmGroup" class="checkbox-row hidden">
+          <input type="checkbox" id="dailyConfirmCheckbox">
+          <label for="dailyConfirmCheckbox" style="margin:0; cursor:pointer; font-size:13px;">
+            I confirm that the daily update has been shared in the team WhatsApp group.
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label for="completionNoteInput" id="completionNoteLabel">Completion Note / Update</label>
+          <textarea id="completionNoteInput" rows="3" placeholder="Enter update details..."></textarea>
+        </div>
+
+        <button class="btn btn-primary" id="submitCompletionBtn" onclick="submitCompletionForm()">
+          Submit Completion
+        </button>
+      </div>
+    </section>
+
+    <!-- 4. Manager Dashboard -->
+    <section id="tab-manager" class="section">
+      <div class="toolbar">
+        <h2>Manager Dashboard</h2>
+        <div class="control-group">
+          <button class="btn btn-secondary" onclick="triggerAutomationFromUI()">Run SLA &amp; Alert Check Now</button>
+        </div>
+      </div>
+
+      <div class="cards-grid">
+        <div class="stat-card">
+          <div class="stat-label">Total Active Tasks</div>
+          <div class="stat-value" id="mgrTotalActive">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Pending</div>
+          <div class="stat-value warn" id="mgrPending">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Completed</div>
+          <div class="stat-value success" id="mgrCompleted">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Overdue</div>
+          <div class="stat-value danger" id="mgrOverdue">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Awaiting Ack</div>
+          <div class="stat-value warn" id="mgrAwaitingAck">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Escalated</div>
+          <div class="stat-value danger" id="mgrEscalated">0</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Employee-Wise Pending &amp; Overdue Summary</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Employee</th>
+                <th>Pending</th>
+                <th>Overdue</th>
+                <th>Completed (Current Cycle)</th>
+                <th>Action Needed</th>
+              </tr>
+            </thead>
+            <tbody id="mgrEmployeeTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>All Active Tasks Overview</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Task ID</th>
+                <th>Cycle</th>
+                <th>Task Name</th>
+                <th>Assigned Employee</th>
+                <th>Frequency</th>
+                <th>Due Date &amp; Time</th>
+                <th>Status</th>
+                <th>Last Completed</th>
+                <th>Next Due</th>
+              </tr>
+            </thead>
+            <tbody id="mgrTasksTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Escalation History -->
+    <section id="tab-escalation" class="section">
+      <div class="toolbar">
+        <h2>Escalation History &amp; Manager Acknowledgement</h2>
+      </div>
+
+      <div class="card">
+        <h3>Manager Alerts &amp; Leadership Escalations</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Cycle ID</th>
+                <th>Task Name</th>
+                <th>Employee</th>
+                <th>Original Due</th>
+                <th>Manager Alert Date</th>
+                <th>Ack Status</th>
+                <th>Escalation Status</th>
+                <th>Notifications</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="escalationTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Recent Completion History</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Completion ID</th>
+                <th>Cycle ID</th>
+                <th>Task Name</th>
+                <th>Employee</th>
+                <th>Completed At</th>
+                <th>Ticket ID</th>
+                <th>Proof / Update</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="completionHistoryTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    window.INITIAL_PAGE = <?!= JSON.stringify(initialPage || 'employee') ?>;
+    window.INITIAL_NOTICE = <?!= JSON.stringify(initialNotice || '') ?>;
+  </script>
+  <?!= include('JavaScript'); ?>
+</body>
+</html>

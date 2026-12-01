@@ -1,0 +1,459 @@
+<script>
+  let appData = null;
+  let selectedEmployee = 'ALL';
+
+  document.addEventListener('DOMContentLoaded', function () {
+    const startTab = window.INITIAL_PAGE || 'employee';
+    showTab(startTab);
+    if (window.INITIAL_NOTICE) {
+      showBanner(window.INITIAL_NOTICE, 'info');
+    }
+    refreshData();
+  });
+
+  function showTab(tabName) {
+    const sections = document.querySelectorAll('.section');
+    sections.forEach(function (sec) {
+      sec.classList.remove('active');
+    });
+    const target = document.getElementById('tab-' + tabName);
+    if (target) {
+      target.classList.add('active');
+    }
+
+    const buttons = document.querySelectorAll('.nav-btn');
+    buttons.forEach(function (btn) {
+      if (btn.getAttribute('data-tab') === tabName) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+  }
+
+  function showBanner(message, type) {
+    const banner = document.getElementById('globalBanner');
+    banner.textContent = message;
+    banner.className = 'banner show banner-' + (type || 'info');
+  }
+
+  function clearBanner() {
+    const banner = document.getElementById('globalBanner');
+    banner.className = 'banner';
+    banner.textContent = '';
+  }
+
+  function refreshData() {
+    google.script.run
+      .withSuccessHandler(function (data) {
+        appData = data;
+        populateEmployeeSelectors();
+        renderAllViews();
+      })
+      .withFailureHandler(function (err) {
+        showBanner('Failed to load dashboard data: ' + (err.message || err), 'error');
+      })
+      .getAppData();
+  }
+
+  function populateEmployeeSelectors() {
+    if (!appData) return;
+    const employees = appData.employees || [];
+    const selectors = [
+      document.getElementById('employeeSelector'),
+      document.getElementById('pendingEmployeeSelector')
+    ];
+
+    selectors.forEach(function (sel) {
+      const currentVal = selectedEmployee;
+      sel.innerHTML = '';
+      const allOpt = document.createElement('option');
+      allOpt.value = 'ALL';
+      allOpt.textContent = 'All Employees';
+      sel.appendChild(allOpt);
+
+      employees.forEach(function (emp) {
+        const opt = document.createElement('option');
+        opt.value = emp;
+        opt.textContent = emp;
+        sel.appendChild(opt);
+      });
+
+      sel.value = (currentVal === 'ALL' || employees.indexOf(currentVal) !== -1) ? currentVal : 'ALL';
+    });
+  }
+
+  function onEmployeeChanged() {
+    selectedEmployee = document.getElementById('employeeSelector').value;
+    document.getElementById('pendingEmployeeSelector').value = selectedEmployee;
+    renderEmployeeViews();
+  }
+
+  function onPendingEmployeeChanged() {
+    selectedEmployee = document.getElementById('pendingEmployeeSelector').value;
+    document.getElementById('employeeSelector').value = selectedEmployee;
+    renderEmployeeViews();
+  }
+
+  function renderAllViews() {
+    renderEmployeeViews();
+    renderCompleteTaskForm();
+    renderManagerDashboard();
+    renderEscalationAndHistory();
+  }
+
+  function renderStatusBadge(status) {
+    const s = String(status || '');
+    let cls = 'badge-neutral';
+    if (s === 'Pending') cls = 'badge-pending';
+    else if (s === 'Overdue') cls = 'badge-overdue';
+    else if (s === 'Completed' || s === 'Completed On Time' || s === 'Task Completed After Alert') cls = 'badge-completed';
+    else if (s === 'Completed Late') cls = 'badge-pending';
+    else if (s === 'Acknowledged' || s === 'Acknowledged - Task Still Pending') cls = 'badge-ack';
+    else if (s === 'Escalated to Leadership') cls = 'badge-escalated';
+    else if (s.indexOf('Alert Sent') !== -1 || s === 'Pending Acknowledgement') cls = 'badge-pending';
+
+    return '<span class="badge ' + cls + '">' + escapeHtml(s) + '</span>';
+  }
+
+  function renderEmployeeViews() {
+    if (!appData) return;
+    const activeTasks = appData.tasks.filter(function (t) {
+      if (t.activeStatus !== 'Active') return false;
+      if (selectedEmployee !== 'ALL' && t.assignedEmployee !== selectedEmployee) return false;
+      return true;
+    });
+
+    const pending = activeTasks.filter(function (t) { return t.status === 'Pending'; }).length;
+    const overdue = activeTasks.filter(function (t) { return t.status === 'Overdue'; }).length;
+    const completed = activeTasks.filter(function (t) { return t.status === 'Completed'; }).length;
+
+    document.getElementById('empTotal').textContent = activeTasks.length;
+    document.getElementById('empPending').textContent = pending;
+    document.getElementById('empOverdue').textContent = overdue;
+    document.getElementById('empCompleted').textContent = completed;
+
+    // 1. Employee Dashboard Table
+    const empTbody = document.getElementById('empDashboardTable');
+    if (activeTasks.length === 0) {
+      empTbody.innerHTML = '<tr><td colspan="8" class="empty-state">No tasks found for this selection.</td></tr>';
+    } else {
+      empTbody.innerHTML = activeTasks.map(function (t) {
+        const actionBtn = (t.status === 'Completed')
+          ? '<span class="muted">Done</span>'
+          : '<button class="btn btn-primary btn-sm" onclick="jumpToComplete(\'' + escapeAttr(t.taskId) + '\')">Complete</button>';
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(t.taskId) + '</strong><br><span class="muted">' + escapeHtml(t.cycleId) + '</span></td>' +
+          '<td>' + escapeHtml(t.taskName) + '<br><span class="muted">' + escapeHtml(t.assignedEmployee) + '</span></td>' +
+          '<td>' + escapeHtml(t.frequency) + '</td>' +
+          '<td>' + escapeHtml(t.dueDate) + ' ' + escapeHtml(t.dueTime) + '</td>' +
+          '<td>' + escapeHtml(t.completionType) + '</td>' +
+          '<td>' + renderStatusBadge(t.status) + '</td>' +
+          '<td>' + escapeHtml(t.nextDueDate) + '</td>' +
+          '<td>' + actionBtn + '</td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    // 2. My Pending Tasks Table (Pending + Overdue only)
+    const actionTasks = activeTasks.filter(function (t) {
+      return t.status === 'Pending' || t.status === 'Overdue';
+    }).sort(function (a, b) {
+      if (a.status === b.status) return a.taskId.localeCompare(b.taskId);
+      return a.status === 'Overdue' ? -1 : 1;
+    });
+
+    const pendingTbody = document.getElementById('myPendingTable');
+    if (actionTasks.length === 0) {
+      pendingTbody.innerHTML = '<tr><td colspan="8" class="empty-state">All tasks for this employee are currently completed.</td></tr>';
+    } else {
+      pendingTbody.innerHTML = actionTasks.map(function (t) {
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(t.taskId) + '</strong></td>' +
+          '<td>' + escapeHtml(t.cycleId) + '</td>' +
+          '<td>' + escapeHtml(t.taskName) + '<br><span class="muted">' + escapeHtml(t.assignedEmployee) + '</span></td>' +
+          '<td>' + escapeHtml(t.frequency) + '</td>' +
+          '<td>' + escapeHtml(t.dueDate) + ' ' + escapeHtml(t.dueTime) + '</td>' +
+          '<td>' + renderStatusBadge(t.status) + '</td>' +
+          '<td>' + escapeHtml(t.completionType) + '</td>' +
+          '<td><button class="btn btn-primary btn-sm" onclick="jumpToComplete(\'' + escapeAttr(t.taskId) + '\')">Complete</button></td>' +
+        '</tr>';
+      }).join('');
+    }
+  }
+
+  function jumpToComplete(taskId) {
+    showTab('complete');
+    const select = document.getElementById('completeTaskSelect');
+    select.value = taskId;
+    onCompleteTaskSelectChange();
+  }
+
+  function renderCompleteTaskForm() {
+    if (!appData) return;
+    const select = document.getElementById('completeTaskSelect');
+    const prevValue = select.value;
+    const openTasks = appData.tasks.filter(function (t) {
+      return t.activeStatus === 'Active' && (t.status === 'Pending' || t.status === 'Overdue');
+    });
+
+    select.innerHTML = '';
+    if (openTasks.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No pending or overdue tasks right now';
+      select.appendChild(opt);
+      document.getElementById('submitCompletionBtn').disabled = true;
+    } else {
+      document.getElementById('submitCompletionBtn').disabled = false;
+      openTasks.forEach(function (t) {
+        const opt = document.createElement('option');
+        opt.value = t.taskId;
+        opt.textContent = t.taskId + ' (' + t.status + ') - ' + t.taskName + ' [' + t.assignedEmployee + ']';
+        select.appendChild(opt);
+      });
+      if (prevValue && openTasks.some(function (t) { return t.taskId === prevValue; })) {
+        select.value = prevValue;
+      }
+    }
+    onCompleteTaskSelectChange();
+  }
+
+  function onCompleteTaskSelectChange() {
+    if (!appData) return;
+    const taskId = document.getElementById('completeTaskSelect').value;
+    const task = appData.tasks.find(function (t) { return t.taskId === taskId; });
+
+    const infoBox = document.getElementById('taskInfoBox');
+    const infoContent = document.getElementById('taskInfoContent');
+    const ticketGroup = document.getElementById('ticketIdGroup');
+    const dailyGroup = document.getElementById('dailyConfirmGroup');
+    const noteLabel = document.getElementById('completionNoteLabel');
+    const noteInput = document.getElementById('completionNoteInput');
+
+    if (!task) {
+      infoBox.classList.add('hidden');
+      ticketGroup.classList.add('hidden');
+      dailyGroup.classList.add('hidden');
+      return;
+    }
+
+    infoBox.classList.remove('hidden');
+    infoContent.innerHTML =
+      '<strong>' + escapeHtml(task.taskName) + '</strong> (' + escapeHtml(task.cycleId) + ')<br>' +
+      'Assigned to: ' + escapeHtml(task.assignedEmployee) + ' | Frequency: ' + escapeHtml(task.frequency) +
+      ' | Due: ' + escapeHtml(task.dueDate) + ' ' + escapeHtml(task.dueTime) + '<br>' +
+      'Details: ' + escapeHtml(task.description);
+
+    if (task.completionType === 'Ticket ID') {
+      ticketGroup.classList.remove('hidden');
+      dailyGroup.classList.add('hidden');
+      noteLabel.textContent = 'Optional Completion Note';
+      noteInput.placeholder = 'Optional remarks about this portal ticket...';
+    } else {
+      ticketGroup.classList.add('hidden');
+      dailyGroup.classList.remove('hidden');
+      noteLabel.textContent = 'Daily Update Confirmation (Required)';
+      noteInput.placeholder = 'e.g. Shared today\'s operations update in the WhatsApp group at 5:45 PM.';
+    }
+  }
+
+  function submitCompletionForm() {
+    clearBanner();
+    if (!appData) return;
+    const taskId = document.getElementById('completeTaskSelect').value;
+    const task = appData.tasks.find(function (t) { return t.taskId === taskId; });
+    if (!task) {
+      showBanner('Please select a valid pending task.', 'error');
+      return;
+    }
+
+    const ticketId = document.getElementById('ticketIdInput').value.trim();
+    const noteText = document.getElementById('completionNoteInput').value.trim();
+    const dailyConfirmed = document.getElementById('dailyConfirmCheckbox').checked;
+
+    if (task.completionType === 'Ticket ID' && !ticketId) {
+      showBanner('Ticket ID is mandatory for portal tasks.', 'error');
+      return;
+    }
+    if (task.completionType === 'Daily Update') {
+      if (!dailyConfirmed) {
+        showBanner('Please tick the WhatsApp update confirmation checkbox first.', 'error');
+        return;
+      }
+      if (!noteText) {
+        showBanner('Please enter a short daily update message.', 'error');
+        return;
+      }
+    }
+
+    const btn = document.getElementById('submitCompletionBtn');
+    btn.disabled = true;
+    btn.textContent = 'Submitting...';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        btn.disabled = false;
+        btn.textContent = 'Submit Completion';
+        if (res && res.success) {
+          document.getElementById('ticketIdInput').value = '';
+          document.getElementById('completionNoteInput').value = '';
+          document.getElementById('dailyConfirmCheckbox').checked = false;
+          showBanner(res.message, 'success');
+          refreshData();
+        } else {
+          showBanner((res && res.message) || 'Could not submit completion.', 'error');
+        }
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'Submit Completion';
+        showBanner('Error submitting completion: ' + (err.message || err), 'error');
+      })
+      .completeTask({
+        taskId: taskId,
+        ticketId: ticketId,
+        updateNote: noteText,
+        completedBy: task.assignedEmployee
+      });
+  }
+
+  function renderManagerDashboard() {
+    if (!appData) return;
+    const s = appData.summary;
+    document.getElementById('mgrTotalActive').textContent = s.totalActive;
+    document.getElementById('mgrPending').textContent = s.pending;
+    document.getElementById('mgrCompleted').textContent = s.completed;
+    document.getElementById('mgrOverdue').textContent = s.overdue;
+    document.getElementById('mgrAwaitingAck').textContent = s.awaitingAck;
+    document.getElementById('mgrEscalated').textContent = s.escalated;
+
+    const empBreakdown = s.employeeBreakdown || [];
+    const empTbody = document.getElementById('mgrEmployeeTable');
+    if (empBreakdown.length === 0) {
+      empTbody.innerHTML = '<tr><td colspan="5" class="empty-state">No employee tasks found.</td></tr>';
+    } else {
+      empTbody.innerHTML = empBreakdown.map(function (row) {
+        const actionNeeded = row.pending + row.overdue;
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(row.employee) + '</strong></td>' +
+          '<td>' + row.pending + '</td>' +
+          '<td>' + row.overdue + '</td>' +
+          '<td>' + row.completed + '</td>' +
+          '<td><strong>' + actionNeeded + '</strong></td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    const activeTasks = appData.tasks.filter(function (t) { return t.activeStatus === 'Active'; });
+    const mgrTbody = document.getElementById('mgrTasksTable');
+    if (activeTasks.length === 0) {
+      mgrTbody.innerHTML = '<tr><td colspan="9" class="empty-state">No active tasks configured.</td></tr>';
+    } else {
+      mgrTbody.innerHTML = activeTasks.map(function (t) {
+        return '<tr>' +
+          '<td>' + escapeHtml(t.taskId) + '</td>' +
+          '<td>' + escapeHtml(t.cycleId) + '</td>' +
+          '<td>' + escapeHtml(t.taskName) + '</td>' +
+          '<td>' + escapeHtml(t.assignedEmployee) + '</td>' +
+          '<td>' + escapeHtml(t.frequency) + '</td>' +
+          '<td>' + escapeHtml(t.dueDate) + ' ' + escapeHtml(t.dueTime) + '</td>' +
+          '<td>' + renderStatusBadge(t.status) + '</td>' +
+          '<td>' + escapeHtml(t.lastCompletedDate || '-') + '</td>' +
+          '<td>' + escapeHtml(t.nextDueDate || '-') + '</td>' +
+        '</tr>';
+      }).join('');
+    }
+  }
+
+  function renderEscalationAndHistory() {
+    if (!appData) return;
+
+    const escList = appData.escalations || [];
+    const escTbody = document.getElementById('escalationTable');
+    if (escList.length === 0) {
+      escTbody.innerHTML = '<tr><td colspan="9" class="empty-state">No manager alerts or escalations logged yet.</td></tr>';
+    } else {
+      escTbody.innerHTML = escList.map(function (e) {
+        const canAck = (e.ackStatus === 'Pending Acknowledgement' && e.escalationStatus !== 'Task Completed After Alert');
+        const actionHtml = canAck
+          ? '<button class="btn btn-primary btn-sm" onclick="acknowledgeFromUI(\'' + escapeAttr(e.cycleId) + '\')">Acknowledge</button>'
+          : '<span class="muted">' + (e.ackDate ? 'Ack: ' + escapeHtml(e.ackDate) : '-') + '</span>';
+
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(e.cycleId) + '</strong></td>' +
+          '<td>' + escapeHtml(e.taskName) + '</td>' +
+          '<td>' + escapeHtml(e.employee) + '</td>' +
+          '<td>' + escapeHtml(e.originalDueDate) + '</td>' +
+          '<td>' + escapeHtml(e.managerAlertDate) + '</td>' +
+          '<td>' + renderStatusBadge(e.ackStatus) + '</td>' +
+          '<td>' + renderStatusBadge(e.escalationStatus) + '</td>' +
+          '<td>' + e.notificationCount + '</td>' +
+          '<td>' + actionHtml + '</td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    const histList = appData.history || [];
+    const histTbody = document.getElementById('completionHistoryTable');
+    if (histList.length === 0) {
+      histTbody.innerHTML = '<tr><td colspan="8" class="empty-state">No task completions recorded yet.</td></tr>';
+    } else {
+      histTbody.innerHTML = histList.map(function (h) {
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(h.completionId) + '</strong></td>' +
+          '<td>' + escapeHtml(h.cycleId) + '</td>' +
+          '<td>' + escapeHtml(h.taskName) + '</td>' +
+          '<td>' + escapeHtml(h.assignedEmployee) + '</td>' +
+          '<td>' + escapeHtml(h.completionDateTime) + '</td>' +
+          '<td>' + escapeHtml(h.ticketId) + '</td>' +
+          '<td>' + escapeHtml(h.proof) + '</td>' +
+          '<td>' + renderStatusBadge(h.completionStatus) + '</td>' +
+        '</tr>';
+      }).join('');
+    }
+  }
+
+  function acknowledgeFromUI(cycleId) {
+    clearBanner();
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (res && res.success) {
+          showBanner(res.message, 'success');
+          refreshData();
+        } else {
+          showBanner((res && res.message) || 'Acknowledgement failed.', 'error');
+        }
+      })
+      .withFailureHandler(function (err) {
+        showBanner('Error acknowledging alert: ' + (err.message || err), 'error');
+      })
+      .acknowledgeManagerAlert(cycleId, 'Acknowledged from Web Dashboard');
+  }
+
+  function triggerAutomationFromUI() {
+    clearBanner();
+    google.script.run
+      .withSuccessHandler(function (res) {
+        showBanner((res && res.message) || 'Automation cycle completed.', 'success');
+        refreshData();
+      })
+      .withFailureHandler(function (err) {
+        showBanner('Automation error: ' + (err.message || err), 'error');
+      })
+      .runFullAutomationCycle();
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function escapeAttr(str) {
+    return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  }
+</script>
